@@ -12,9 +12,9 @@ else:
     sys.exit("Please declare environment variable 'SUMO_HOME'")
 
 # ==========================================
-# DEMO
+# DEMO CONFIGURATION
 # ==========================================
-DEMO_ARCHITECTURE = "Edge"      # "Fixed", "Cloud", "Edge"
+DEMO_ARCHITECTURE = "Edge"      # Toggle between "Fixed", "Cloud", or "Edge"
 DEMO_TRAFFIC_DENSITY = "Medium" 
 
 density_scales = {"Low": "0.5", "Medium": "1.0", "High": "2.0"}
@@ -24,7 +24,6 @@ TLS_ID = "146732"
 SCENARIO_PATH = "../scenario/MoSTScenario-master/scenario/most.sumocfg"
 ROUTE_EDGES = ["-152701#4", "-152701#3", "-152701#2"] 
 APPROACH_EDGES = ["-152701#4", "-152701#3"] 
-TARGET_TLS_LANE = "-152701#3" 
 
 def simulate_vanet_network(architecture, distance_to_rsu):
     """
@@ -37,7 +36,7 @@ def simulate_vanet_network(architecture, distance_to_rsu):
     if architecture == "Cloud":
         processing_time = 0.02  
         base_network = 0.20     
-        jitter = abs(random.gauss(0.02, 0.015))
+        jitter = abs(random.gauss(0.02, 0.015)) 
         packet_loss_chance = 0.05 
         
     elif architecture == "Edge":
@@ -48,6 +47,7 @@ def simulate_vanet_network(architecture, distance_to_rsu):
         packet_loss_chance = 1.0 / (1.0 + math.exp(-0.05 * (distance_to_rsu - 250)))
         
     total_delay = processing_time + base_network + jitter
+    
     retransmissions = 0
     current_loss_chance = packet_loss_chance
 
@@ -74,11 +74,10 @@ def run_visual_demo():
     try: traci.route.add("demo_route", ROUTE_EDGES)
     except: pass
     
-    existing_types = traci.vehicletype.getIDList()
-    
     # ==========================================
     # V2X MACRO EMULATION (GLOSA & Reaction Times)
     # ==========================================
+    existing_types = traci.vehicletype.getIDList()
     for v_type in ["demo_car", "demo_truck", "demo_motorcycle"]:
         if v_type not in existing_types:
             traci.vehicletype.copy("DEFAULT_VEHTYPE", v_type)
@@ -89,22 +88,18 @@ def run_visual_demo():
                 traci.vehicletype.setVehicleClass(v_type, "motorcycle")
                 traci.vehicletype.setShapeClass(v_type, "motorcycle")
 
-        # Standardize speed
-        traci.vehicletype.setMaxSpeed(v_type, 13.89)
-
-        # Apply Architectural Physics
         if DEMO_ARCHITECTURE == "Edge":
+            traci.vehicletype.setMaxSpeed(v_type, 20.0)
             traci.vehicletype.setTau(v_type, 0.5) 
             traci.vehicletype.setImperfection(v_type, 0.1)
-            traci.vehicletype.setAccel(v_type, 1.5)
         elif DEMO_ARCHITECTURE == "Cloud":
+            traci.vehicletype.setMaxSpeed(v_type, 15.0)
             traci.vehicletype.setTau(v_type, 1.0) 
             traci.vehicletype.setImperfection(v_type, 0.3)
-            traci.vehicletype.setAccel(v_type, 2.0)
-        else: # Fixed
-            traci.vehicletype.setTau(v_type, 1.8) 
+        else:
+            traci.vehicletype.setMaxSpeed(v_type, 10.0)
+            traci.vehicletype.setTau(v_type, 1.5) 
             traci.vehicletype.setImperfection(v_type, 0.8)
-            traci.vehicletype.setAccel(v_type, 2.6)
 
     step = 0
     pending_actions = [] 
@@ -156,9 +151,11 @@ def run_visual_demo():
             pedestrian_end_time = current_time + 15 
             print(f"\n[Time: {current_time}s] PEDESTRIAN DETECTED! Turning crosswalks Green.")
             try:
-                traci.person.add("demo_pedestrian", APPROACH_EDGES[0], 20.0)
-                traci.person.appendWalkingStage("demo_pedestrian", [TARGET_TLS_LANE], 10.0)
-            except: pass
+                traci.person.add("demo_pedestrian", "-152701#3", 20.0)
+                traci.person.appendWalkingStage("demo_pedestrian", ["-152701#2"], 10.0)
+                traci.person.setColor("demo_pedestrian", (0, 255, 255, 255))
+            except Exception as e:
+                print(f"--> [Warning] Could not spawn pedestrian: {e}")
 
         # 4. Spawn Standard City Bus at 115 seconds
         if current_time >= 28915 and not bus_spawned:
@@ -166,11 +163,15 @@ def run_visual_demo():
                 traci.vehicletype.copy("DEFAULT_VEHTYPE", "demo_bus_type")
                 traci.vehicletype.setVehicleClass("demo_bus_type", "bus")
                 traci.vehicletype.setShapeClass("demo_bus_type", "bus")
+                traci.vehicletype.setColor("demo_bus_type", (255, 255, 0, 255)) 
             try:
-                traci.vehicle.add("demo_bus", "demo_route", typeID="demo_bus_type")
+                if "bus_route" not in traci.route.getIDList():
+                    traci.route.add("bus_route", ["-152701#3", "-152701#2"])
+                traci.vehicle.add("demo_bus", "bus_route", typeID="demo_bus_type", departPos="free", departSpeed="max")
                 print(f"\n[Time: {current_time}s] BUS DETECTED! Requesting priority.")
                 bus_spawned = True
-            except: pass
+            except Exception as e:
+                print(f"--> [Warning] Could not spawn bus: {e}")
 
         # ==========================================
         # ACTION SCHEDULER EXECUTION
@@ -185,11 +186,12 @@ def run_visual_demo():
             pending_actions.remove(action)
 
         # ==========================================
-        # TIER LOGIC & RESTORATION
+        # PRIORITY LOGIC & RESTORATION
         # ==========================================
         if DEMO_ARCHITECTURE != "Fixed":
             active_vehicles = traci.vehicle.getIDList()
             detected_tier = 4 
+            target_veh_id = None
 
             for veh_id in active_vehicles:
                 if traci.vehicle.getRoadID(veh_id) in APPROACH_EDGES:
@@ -197,20 +199,21 @@ def run_visual_demo():
                     
                     if v_type == "demo_ambulance_type":
                         detected_tier = 1
+                        target_veh_id = veh_id
                         break 
                     elif v_type == "demo_bus_type" and detected_tier > 3:
                         detected_tier = 3
+                        target_veh_id = veh_id
 
             if current_time < pedestrian_end_time and detected_tier > 2:
                 detected_tier = 2
 
             if detected_tier < 4:
                 current_state = traci.trafficlight.getRedYellowGreenState(TLS_ID)
+                controlled_links = traci.trafficlight.getControlledLinks(TLS_ID)
                 
                 if detected_tier == 2:
                     new_state = ["r"] * len(current_state)
-                    controlled_links = traci.trafficlight.getControlledLinks(TLS_ID)
-                    
                     for i, link in enumerate(controlled_links):
                         if link:
                             lane_id = link[0][0]
@@ -222,21 +225,35 @@ def run_visual_demo():
                                     if "pedestrian" in allowed and "passenger" not in allowed:
                                         new_state[i] = "G"
                                 except: pass
-                                
                     final_state_string = "".join(new_state)
                     desc = "Pedestrian Crossing Phase"
                     
                 else:
                     new_state = ["r"] * len(current_state)
-                    controlled_links = traci.trafficlight.getControlledLinks(TLS_ID)
+                    target_edge = None
+                    for edge in APPROACH_EDGES:
+                        for link in controlled_links:
+                            if link and traci.lane.getEdgeID(link[0][0]) == edge:
+                                target_edge = edge
+                                break
+                        if target_edge: break
+                    
                     for i, link in enumerate(controlled_links):
-                        if link and traci.lane.getEdgeID(link[0][0]) == TARGET_TLS_LANE:
+                        if link and traci.lane.getEdgeID(link[0][0]) == target_edge:
                             new_state[i] = "G"
+                            
                     final_state_string = "".join(new_state)
                     desc = f"Tier {detected_tier} Priority Phase"
 
                 if not any(a["state"] == final_state_string for a in pending_actions) and current_state != final_state_string:
-                    delay = simulate_vanet_network(DEMO_ARCHITECTURE, 150)
+                    distance = 0
+                    if target_veh_id:
+                        try:
+                            veh_pos = traci.vehicle.getPosition(target_veh_id)
+                            distance = math.hypot(veh_pos[0] - tls_pos[0], veh_pos[1] - tls_pos[1])
+                        except: pass
+                        
+                    delay = simulate_vanet_network(DEMO_ARCHITECTURE, distance)
                     pending_actions.append({
                         "time_to_execute": current_time + delay,
                         "state": final_state_string,
